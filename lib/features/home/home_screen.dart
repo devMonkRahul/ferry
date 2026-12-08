@@ -144,7 +144,9 @@ class DeviceList extends ConsumerWidget {
           )
         else
           for (final p in nearby) _PeerTile(peer: p, selected: p.deviceId == selectedId),
-        const SizedBox(height: 22),
+        const SizedBox(height: 10),
+        Align(alignment: Alignment.centerLeft, child: connectWithCodeButton(context)),
+        const SizedBox(height: 18),
         const _Help(),
         if (!compact) ...[
           const SizedBox(height: 30),
@@ -179,15 +181,15 @@ class _ThisDevice extends StatelessWidget {
             Text('This ${deviceWord(node.kind)}', style: TextStyle(fontSize: 12.5, color: c.ink2)),
             Text(node.settings.deviceName, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)),
             FutureBuilder(
-              future: localNetworks(),
+              future: preferredAddresses(),
               builder: (context, snap) {
-                final nets = snap.data ?? const <LocalNetwork>[];
+                final addrs = snap.data ?? const <InternetAddress>[];
                 final text = !node.settings.visible
                     ? 'Hidden from nearby devices'
-                    : nets.isEmpty
+                    : addrs.isEmpty
                         ? 'Not on a network yet'
-                        : 'Visible on ${nets.first.address.address}';
-                return Text(text, style: TextStyle(fontSize: 12.5, color: nets.isEmpty ? c.rust : c.ink2));
+                        : 'Visible on ${addrs.first.address}';
+                return Text(text, style: TextStyle(fontSize: 12.5, color: addrs.isEmpty ? c.rust : c.ink2));
               },
             ),
           ]),
@@ -275,19 +277,10 @@ class _Help extends ConsumerWidget {
             bullet('Windows may be blocking Ferry. In Windows Security › Firewall & network protection › Allow an app through firewall, '
                 'tick Ferry for Private and Public (hotspots are usually Public).'),
           bullet('Guest Wi-Fi and some phones keep devices apart. Try a phone hotspot, or USB tethering.'),
-          bullet('Behind different routers (say, a computer on one router’s cable and a phone on another’s Wi-Fi), '
-              'they can’t find each other the first time. Connect by address once and pair; after that they '
-              'reconnect by themselves.'),
+          bullet('Behind different routers (say, a computer on one router’s cable and another on a second router’s '
+              'Wi-Fi), they can’t find each other the first time. Use Connect with a code once; after that they '
+              'reconnect by themselves. If one way doesn’t connect, type the code the other way round.'),
           bullet('On iPhone, allow Local Network for Ferry in Settings › Privacy & Security.'),
-          const SizedBox(height: 6),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: OutlinedButton.icon(
-              onPressed: () => showDialog(context: context, builder: (_) => const ManualConnectDialog()),
-              icon: const Icon(Icons.lan_outlined, size: 18),
-              label: const Text('Connect by address'),
-            ),
-          ),
         ],
       ),
     );

@@ -94,6 +94,40 @@ each → pairing_response {accepted}         sent after its own user confirms
   - at most 8 unpaired sessions at a time, each closed after 3 minutes without a pairing in progress
 - `unpair` tells the peer that this device no longer trusts it. The peer then drops its trust too.
 
+### 4.1 Pairing with a code
+
+For devices that discovery cannot see: another router's network, Wi-Fi that drops broadcast, a subnet bigger than `/24`. The host H shows a one-time code; the joiner J types it, dials the addresses in it, and both prove they know its secret. No numbers to compare.
+
+The code (`security/join_code.dart`) is Crockford base32 in groups of 4, most significant bit first:
+
+```text
+count-1 (2) | per address: tag (2) + host bits | custom port (1) [+ port (16)] | secret (55) | check (4) | zero padding
+tag 0: 192.168.0.0/16 (16 bits)   tag 1: 10.0.0.0/8 (24)   tag 2: 172.16.0.0/12 (20)   tag 3: any IPv4 (32)
+```
+
+- 1 to 4 IPv4 addresses (the app puts in up to 3: private addresses on real adapters, not VM, container or VPN ones). The port is 48765 unless the flag is set.
+- 16 characters for one `192.168.x.y` address on the default port.
+- `check` is the first 4 bits of SHA-256(bit count ‖ payload), so 15 in 16 typos are caught before anything is dialed. Decoding ignores case, spaces and dashes, and reads `O` as `0` and `I`/`L` as `1`.
+
+After the usual session handshake (section 3; J does not pin a device id):
+
+```text
+J → H  pairing_code_request {nonce: nJ}
+H → J  pairing_code_proof   {nonce: nH, mac: P("host")}
+     | pairing_response     {accepted:false, reason: no_code | rate_limited}
+J → H  pairing_code_proof   {mac: P("joiner")}            only if H's mac checks out
+H → J  pairing_response     {accepted:true} | {accepted:false, reason: bad_code | no_code}
+P(role) = HMAC-SHA256(secret, "ferry/1 code " ‖ role ‖ certHash ‖ keyJ ‖ keyH ‖ nJ ‖ nH)
+```
+
+- Each proof covers the certificate hash and both identity keys, so a machine-in-the-middle, with its own keys and certificate on each side, cannot relay one.
+- H proves first, so a device that answers at the wrong address learns nothing from J.
+- The secret is 55 bits. Cracking it offline from a captured proof would take weeks on a GPU, against a 2-minute pairing timeout.
+- A code works once, for 10 minutes, for at most 3 attempts (requests that got a proof), and only while it is on H's screen.
+- Trust is stored when H has checked J's proof (H) and when H's `accepted` arrives (J).
+- Versions without code pairing reject `pairing_code_request` as an unknown type; J then says the other device needs a newer Ferry.
+- Dialing works in one direction only behind NAT or an inbound firewall. If J cannot reach H, J's user types J's code on H instead.
+
 ## 5. Files
 
 ```text

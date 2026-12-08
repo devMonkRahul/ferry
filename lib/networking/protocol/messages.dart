@@ -16,6 +16,9 @@ abstract final class Msg {
   static const pairingNonce = 'pairing_nonce';
   static const pairingReveal = 'pairing_reveal';
   static const pairingResponse = 'pairing_response';
+  // Pairing with a one-time code typed on the other device (see join_code.dart)
+  static const pairingCodeRequest = 'pairing_code_request';
+  static const pairingCodeProof = 'pairing_code_proof';
   static const unpair = 'unpair';
   // Transfers
   static const transferRequest = 'transfer_request';
@@ -49,7 +52,8 @@ abstract final class Msg {
 
   static const all = {
     hello, helloAck, auth, authOk,
-    pairingRequest, pairingCommit, pairingNonce, pairingReveal, pairingResponse, unpair,
+    pairingRequest, pairingCommit, pairingNonce, pairingReveal, pairingResponse,
+    pairingCodeRequest, pairingCodeProof, unpair,
     transferRequest, transferAccept, transferReject, fileStart, fileReady, chunkAck, fileComplete,
     fileResult, pause, resume, cancel,
     laneOffer, laneAccept, laneDecline, laneAbort, laneHello, laneEnd,
@@ -60,6 +64,7 @@ abstract final class Msg {
   /// Messages allowed before both sides trust each other.
   static const untrusted = {
     pairingRequest, pairingCommit, pairingNonce, pairingReveal, pairingResponse,
+    pairingCodeRequest, pairingCodeProof,
     unpair, profile, error, ping, pong, bye,
   };
 }

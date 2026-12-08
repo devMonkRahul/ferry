@@ -134,6 +134,8 @@ jobs:
     windows:
         name: Build Windows
         runs-on: windows-latest
+        permissions:
+            contents: write # create the GitHub release
 
         steps:
             - name: Checkout repository
@@ -204,3 +206,29 @@ jobs:
                   archive: false
                   if-no-files-found: error
                   retention-days: 14
+
+            # Portable build: unzip anywhere and run ferry.exe. Windows asks
+            # to allow it through the firewall on first run (the installer
+            # adds that rule itself).
+            - name: Zip portable Windows build
+              shell: pwsh
+              run: |
+                  $name = "ferry-${{ steps.version.outputs.version }}-windows-x64"
+                  $stage = "build/zip/$name"
+                  New-Item -ItemType Directory -Force $stage, dist | Out-Null
+                  Copy-Item build/windows/x64/runner/Release/* $stage -Recurse -Exclude *.pdb,*.lib,*.exp,*.ilk
+                  Compress-Archive -Path $stage -DestinationPath "dist/$name.zip" -Force
+
+            # Puts both on the repository's Releases page, under v<version>
+            # from pubspec.yaml. Pushing main again replaces the files; bump
+            # the version for a new release.
+            - name: Publish Windows release
+              if: github.ref == 'refs/heads/main'
+              uses: softprops/action-gh-release@v2
+              with:
+                  tag_name: v${{ steps.version.outputs.version }}
+                  name: Ferry ${{ steps.version.outputs.version }}
+                  fail_on_unmatched_files: true
+                  files: |
+                      dist/ferry-${{ steps.version.outputs.version }}-windows-x64-setup.exe
+                      dist/ferry-${{ steps.version.outputs.version }}-windows-x64.zip

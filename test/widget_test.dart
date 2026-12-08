@@ -81,6 +81,7 @@ void main() {
     expect(find.text('Looking for devices running Ferry on this network…'), findsOneWidget);
     expect(find.text('Open Ferry on your other device'), findsOneWidget);
     expect(find.text('Can’t see your device?'), findsOneWidget);
+    expect(find.text('Connect with a code'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
     await stopNode(tester);
   });
@@ -132,7 +133,7 @@ void main() {
     expect(find.textContaining('Couldn’t reach Pixel 7'), findsOneWidget);
     await tester.tap(find.text('Enter address'));
     await settle(tester);
-    expect(find.text('Connect by address'), findsOneWidget);
+    expect(find.text('Connect a device'), findsOneWidget);
     await tester.tap(find.text('Cancel'));
     await settle(tester);
 

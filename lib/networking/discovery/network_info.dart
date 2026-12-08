@@ -76,6 +76,23 @@ Future<List<LocalNetwork>> localNetworks() async {
   }
 }
 
+/// Virtual machine, container, VPN and mobile-data adapters. Their addresses
+/// are no use to another device on the LAN.
+final _virtualAdapter =
+    RegExp(r'vethernet|virtualbox|vmware|docker|^br-|virbr|^veth|wsl|zerotier|rmnet|ccmni|^tun|utun|^ppp', caseSensitive: false);
+
+/// The addresses worth telling another device about (in a pairing code, or
+/// on screen), at most [max]: private IPv4 on real adapters, so a PC with
+/// Hyper-V shows its Ethernet address, not the virtual switch's.
+// ponytail: OS order among real adapters; rank by default gateway if
+// multi-homed devices show the wrong one first.
+Future<List<InternetAddress>> preferredAddresses({int max = 3}) async {
+  final all = await localNetworks();
+  final private = all.where((n) => n.isPrivate).toList();
+  final real = private.where((n) => !_virtualAdapter.hasMatch(n.interfaceName)).toList();
+  return (real.isNotEmpty ? real : [...private, ...all].take(1)).take(max).map((n) => n.address).toList();
+}
+
 DateTime _gwAt = DateTime.fromMillisecondsSinceEpoch(0);
 List<InternetAddress> _gwCache = const [];
 

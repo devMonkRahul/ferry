@@ -68,6 +68,11 @@ const Duration simultaneousDialWindow = Duration(seconds: 5);
 /// drops. One that drops sooner backs off.
 const Duration healthySession = Duration(seconds: 10);
 const Duration pairingTimeout = Duration(minutes: 2);
+
+/// A pairing code shown on this device works once, for this long, and for at
+/// most this many tries.
+const Duration joinCodeLifetime = Duration(minutes: 10);
+const int maxJoinCodeAttempts = 3;
 const Duration beaconInterval = Duration(seconds: 3);
 const Duration sweepInterval = Duration(seconds: 20);
 const Duration peerExpiry = Duration(seconds: 16);

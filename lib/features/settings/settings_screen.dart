@@ -145,9 +145,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   ),
                   const SizedBox(height: 6),
                   FutureBuilder(
-                    future: localNetworks(),
+                    future: preferredAddresses(),
                     builder: (_, snap) {
-                      final addrs = (snap.data ?? const <LocalNetwork>[]).map((n) => '${n.address.address}:${node.port}').toList();
+                      final addrs = (snap.data ?? const []).map((a) => '${a.address}:${node.port}').toList();
                       return Text(
                         addrs.isEmpty ? 'Not on a network.' : 'Address for manual connection: ${addrs.join(', ')}',
                         style: muted,

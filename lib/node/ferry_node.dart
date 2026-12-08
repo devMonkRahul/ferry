@@ -12,10 +12,12 @@ import '../domain/models.dart';
 import '../networking/connection/session.dart';
 import '../networking/discovery/beacon_discovery.dart';
 import '../networking/discovery/discovery_service.dart';
+import '../networking/discovery/network_info.dart';
 import '../networking/protocol/frame.dart';
 import '../networking/protocol/messages.dart';
 import '../networking/tls/tls_context.dart';
 import '../security/device_identity.dart';
+import '../security/join_code.dart';
 import '../security/pairing.dart';
 import '../transfer_engine/file_names.dart';
 import '../transfer_engine/lanes.dart';
@@ -72,6 +74,32 @@ class _PairState {
   bool myConfirmed = false;
   bool peerConfirmed = false;
   Timer? timer;
+
+  /// Set when pairing with a one-time code instead of comparing numbers.
+  JoinCode? viaCode;
+
+  /// Completes when a code pairing this device joined ends; see [end].
+  Completer<void>? result;
+
+  void end([Object? error]) {
+    timer?.cancel();
+    final r = result;
+    if (r == null || r.isCompleted) return;
+    if (error == null) {
+      r.complete();
+    } else {
+      r.completeError(error);
+    }
+  }
+}
+
+/// This device's pairing code, while it is on screen.
+class _HostCode {
+  _HostCode(this.code) : expires = DateTime.now().add(joinCodeLifetime);
+  final JoinCode code;
+  final DateTime expires;
+  int attempts = 0;
+  bool get unexpired => DateTime.now().isBefore(expires);
 }
 
 class _Backoff {
@@ -150,6 +178,7 @@ class FerryNode {
   final _backoff = <String, _Backoff>{};
   final _firstSeen = <String, DateTime>{};
   final _pairing = <String, _PairState>{};
+  _HostCode? _hostCode;
   final _pairRequests = <String, List<DateTime>>{};
   final _inboundByIp = <String, List<DateTime>>{};
   Set<String> _trustedIds = {};
@@ -291,7 +320,7 @@ class FerryNode {
     await transfers.dispose();
     await _lanePool?.dispose();
     for (final p in _pairing.values) {
-      p.timer?.cancel();
+      p.end(const JoinCodeException('Ferry stopped.'));
     }
     // Listeners may live in another zone (UI, tests); don't wait on them.
     unawaited(nearby.dispose());
@@ -530,6 +559,15 @@ class FerryNode {
     final addresses = InternetAddress.tryParse(host) != null
         ? [InternetAddress(host)]
         : await InternetAddress.lookup(host).timeout(const Duration(seconds: 5));
+    final s = await _dialAny(addresses, port);
+    return _buildPeers().firstWhere((p) => p.deviceId == s.peer.deviceId);
+  }
+
+  /// Dials [addresses] in turn and registers the first session that comes
+  /// up. Returns the live session with that device (an older one may have
+  /// been kept instead of the new one).
+  Future<PeerSession> _dialAny(List<InternetAddress> addresses, int port,
+      {Duration timeout = const Duration(seconds: 6)}) async {
     Object? lastError;
     for (final a in addresses) {
       try {
@@ -539,6 +577,7 @@ class FerryNode {
           me: identity,
           profile: profile,
           isTrusted: _isTrusted,
+          timeout: timeout,
         );
         nearby.add(DiscoveredDevice(
           deviceId: s.peer.deviceId,
@@ -550,12 +589,161 @@ class FerryNode {
           source: 'manual',
         ));
         await _register(s);
-        return _buildPeers().firstWhere((p) => p.deviceId == s.peer.deviceId);
+        return sessionFor(s.peer.deviceId) ?? s;
       } catch (e) {
         lastError = e;
       }
     }
     throw lastError ?? const SocketException('Could not connect');
+  }
+
+  // ---------------------------------------------------------------------------
+  // Pairing with a code (protocol section 4.1)
+  // ---------------------------------------------------------------------------
+
+  /// Makes this device's one-time pairing code, for typing into
+  /// [joinWithCode] on another device. One code at a time: a new one
+  /// replaces the old. [addresses] is for tests; normally the code carries
+  /// this device's [preferredAddresses].
+  Future<JoinCode> startJoinCode({List<InternetAddress>? addresses}) async {
+    final addrs = addresses ?? await preferredAddresses();
+    if (addrs.isEmpty) throw const JoinCodeException('This device isn’t on a network yet.', reason: 'offline');
+    final code = JoinCode.create(addrs, _port);
+    _hostCode = _HostCode(code);
+    return code;
+  }
+
+  /// Withdraws [code], or whatever code is active.
+  void stopJoinCode([JoinCode? code]) {
+    if (code == null || identical(_hostCode?.code, code)) _hostCode = null;
+  }
+
+  /// Connects to the device showing the code [text] and pairs with it: each
+  /// device proves it knows the code's secret, so there are no numbers to
+  /// compare. Works wherever this device can dial that one, even where
+  /// discovery can't see it. Throws [JoinCodeException].
+  Future<PeerView> joinWithCode(String text) async {
+    final code = JoinCode.decode(text);
+    if (code == null) {
+      throw const JoinCodeException('That code doesn’t look right. Check it and try again.', reason: 'invalid');
+    }
+    if (_hostCode?.code.sameSecret(code) ?? false) {
+      throw const JoinCodeException('That’s this device’s own code. Type it on the other device.', reason: 'self');
+    }
+    final PeerSession s;
+    try {
+      s = await _dialAny(code.addresses, code.port, timeout: const Duration(seconds: 4));
+    } catch (e) {
+      _log.fine('No address in the code answered: $e');
+      throw JoinCodeException(
+        'Couldn’t reach ${code.addresses.map((a) => a.address).join(' or ')}. If the two devices are on different '
+        'routers, or a firewall blocks that one, do it the other way round: type this device’s code on the other device.',
+        reason: 'unreachable',
+      );
+    }
+    final id = s.peer.deviceId;
+    if (!s.trusted) {
+      _dropPairing(id);
+      final st = _PairState(session: s, initiator: true)
+        ..viaCode = code
+        ..result = Completer<void>();
+      // Failures can land before anyone awaits; don't let them count as unhandled.
+      st.result!.future.ignore();
+      _pairing[id] = st;
+      st.timer = Timer(pairingTimeout, () => _endPairing(id, PairingStage.failed, 'Pairing timed out.', tell: true));
+      try {
+        await s.send({'type': Msg.pairingCodeRequest, 'nonce': b64(st.nonce)});
+      } catch (_) {
+        _endPairing(id, PairingStage.failed, 'The connection dropped. Try again.');
+      }
+      await st.result!.future;
+    }
+    return _buildPeers().firstWhere((p) => p.deviceId == id);
+  }
+
+  /// Host: someone typed a code and connected. Prove we know it first, so a
+  /// device that dialed the wrong address learns nothing from the joiner.
+  Future<void> _onPairingCodeRequest(PeerSession s, Message m) async {
+    final id = s.peer.deviceId;
+    final joinerNonce = m.bytes('nonce', length: 32);
+    if (_tooManyPairRequests(id)) {
+      await s.send({'type': Msg.pairingResponse, 'accepted': false, 'reason': 'rate_limited'});
+      return;
+    }
+    final hc = _hostCode;
+    if (hc == null || !hc.unexpired || hc.attempts >= maxJoinCodeAttempts) {
+      await s.send({'type': Msg.pairingResponse, 'accepted': false, 'reason': 'no_code'});
+      return;
+    }
+    hc.attempts++;
+    _dropPairing(id);
+    final st = _PairState(session: s, initiator: false)
+      ..viaCode = hc.code
+      ..peerNonce = joinerNonce;
+    _pairing[id] = st;
+    st.timer = Timer(pairingTimeout, () => _endPairing(id, PairingStage.failed, 'Pairing timed out.', tell: true));
+    final mac = hc.code.proof('host',
+        channelBinding: s.channelBinding,
+        joinerKey: s.peer.publicKey,
+        hostKey: identity.publicKey,
+        joinerNonce: joinerNonce,
+        hostNonce: st.nonce);
+    await s.send({'type': Msg.pairingCodeProof, 'nonce': b64(st.nonce), 'mac': b64(mac)});
+  }
+
+  Future<void> _onPairingCodeProof(PeerSession s, Message m) async {
+    final id = s.peer.deviceId;
+    final st = _pairing[id];
+    final code = st?.viaCode;
+    if (st == null || code == null || !identical(st.session, s) || st.myConfirmed) return;
+    final mac = m.bytes('mac', length: 32);
+    if (st.initiator) {
+      // Joiner: check the host's proof, then send ours and wait for its answer.
+      final hostNonce = m.bytes('nonce', length: 32);
+      final expected = code.proof('host',
+          channelBinding: s.channelBinding,
+          joinerKey: identity.publicKey,
+          hostKey: s.peer.publicKey,
+          joinerNonce: st.nonce,
+          hostNonce: hostNonce);
+      if (!bytesEqual(mac, expected)) {
+        _endPairing(id, PairingStage.failed, 'Wrong code. Check it, or make a new one on ${s.peer.name}.',
+            tell: true, reason: 'wrong_code');
+        return;
+      }
+      st.peerNonce = hostNonce;
+      st.myConfirmed = true;
+      await s.send({
+        'type': Msg.pairingCodeProof,
+        'mac': b64(code.proof('joiner',
+            channelBinding: s.channelBinding,
+            joinerKey: identity.publicKey,
+            hostKey: s.peer.publicKey,
+            joinerNonce: st.nonce,
+            hostNonce: hostNonce)),
+      });
+      return;
+    }
+    // Host: the joiner proves it too.
+    final expected = code.proof('joiner',
+        channelBinding: s.channelBinding,
+        joinerKey: s.peer.publicKey,
+        hostKey: identity.publicKey,
+        joinerNonce: st.peerNonce!,
+        hostNonce: st.nonce);
+    final hc = _hostCode;
+    final current = hc != null && identical(hc.code, code) && hc.unexpired;
+    if (!current || !bytesEqual(mac, expected)) {
+      await s.send({'type': Msg.pairingResponse, 'accepted': false, 'reason': current ? 'bad_code' : 'no_code'})
+          .catchError((_) {});
+      _endPairing(id, PairingStage.failed, '${s.peer.name} tried to pair with a wrong code.');
+      return;
+    }
+    _hostCode = null; // used up
+    await s.send({'type': Msg.pairingResponse, 'accepted': true});
+    st.myConfirmed = true;
+    st.peerConfirmed = true;
+    await _maybeFinishPairing(id);
   }
 
   /// Automatic connection management: trusted devices that show up are
@@ -715,6 +903,10 @@ class FerryNode {
         await _onPairingReveal(s, m);
       case Msg.pairingResponse:
         await _onPairingResponse(s, m);
+      case Msg.pairingCodeRequest:
+        await _onPairingCodeRequest(s, m);
+      case Msg.pairingCodeProof:
+        await _onPairingCodeProof(s, m);
       case Msg.unpair:
         await _onUnpair(s);
       case Msg.note:
@@ -727,9 +919,20 @@ class FerryNode {
       case Msg.profile:
         await _onProfile(s, m);
       case Msg.error:
-        _log.warning('${s.peer.name} reported: ${m.optStr('code')} ${m.optStr('message', max: 500)}');
+        _onError(s, m);
       default:
         throw ProtocolException('unexpected', 'Unexpected ${m.type}');
+    }
+  }
+
+  void _onError(PeerSession s, Message m) {
+    final code = m.optStr('code');
+    _log.warning('${s.peer.name} reported: $code ${m.optStr('message', max: 500)}');
+    // Versions before code pairing reject its messages as unknown.
+    final st = _pairing[s.peer.deviceId];
+    if (code == 'unknown_type' && st != null && st.viaCode != null && identical(st.session, s)) {
+      _endPairing(s.peer.deviceId, PairingStage.failed, '${s.peer.name} needs a newer version of Ferry to pair with a code.',
+          reason: 'old_version');
     }
   }
 
@@ -757,7 +960,7 @@ class FerryNode {
       _emit(PairingProgressEvent(deviceId: deviceId, deviceName: s.peer.name, stage: PairingStage.accepted));
       return;
     }
-    _pairing.remove(deviceId)?.timer?.cancel();
+    _dropPairing(deviceId);
     final st = _PairState(session: s, initiator: true);
     _pairing[deviceId] = st;
     st.timer = Timer(pairingTimeout, () => _endPairing(deviceId, PairingStage.failed, 'Pairing timed out.', tell: true));
@@ -777,10 +980,15 @@ class FerryNode {
     await _maybeFinishPairing(deviceId);
   }
 
-  void _endPairing(String deviceId, PairingStage stage, String message, {bool tell = false}) {
+  /// Ends whatever pairing was in progress with [deviceId] before a new one
+  /// starts.
+  void _dropPairing(String deviceId) =>
+      _pairing.remove(deviceId)?.end(const JoinCodeException('Pairing was interrupted. Try again.'));
+
+  void _endPairing(String deviceId, PairingStage stage, String message, {bool tell = false, String reason = 'failed'}) {
     final st = _pairing.remove(deviceId);
     if (st == null) return;
-    st.timer?.cancel();
+    st.end(JoinCodeException(message, reason: reason));
     if (tell) {
       st.session.send({'type': Msg.pairingResponse, 'accepted': false}).ignore();
     }
@@ -788,12 +996,17 @@ class FerryNode {
     _emit(PairingPromptClosedEvent(deviceId));
   }
 
-  Future<void> _onPairingRequest(PeerSession s) async {
-    final id = s.peer.deviceId;
+  /// Counts a pairing attempt from [id]; true once it made too many lately.
+  bool _tooManyPairRequests(String id) {
     final now = DateTime.now();
     final recent = (_pairRequests[id] ??= [])..removeWhere((t) => now.difference(t) > pairRequestWindow);
     recent.add(now);
-    if (recent.length > maxPairRequestsPerWindow) {
+    return recent.length > maxPairRequestsPerWindow;
+  }
+
+  Future<void> _onPairingRequest(PeerSession s) async {
+    final id = s.peer.deviceId;
+    if (_tooManyPairRequests(id)) {
       await s.send({'type': Msg.pairingResponse, 'accepted': false, 'reason': 'rate_limited'});
       return;
     }
@@ -801,7 +1014,7 @@ class FerryNode {
       await s.send({'type': Msg.pairingResponse, 'accepted': true});
       return;
     }
-    _pairing.remove(id)?.timer?.cancel();
+    _dropPairing(id);
     final st = _PairState(session: s, initiator: false);
     _pairing[id] = st;
     st.timer = Timer(pairingTimeout, () => _endPairing(id, PairingStage.failed, 'Pairing timed out.', tell: true));
@@ -811,7 +1024,7 @@ class FerryNode {
 
   Future<void> _onPairingCommit(PeerSession s, Message m) async {
     final st = _pairing[s.peer.deviceId];
-    if (st == null || !st.initiator || !identical(st.session, s) || st.commit != null) return;
+    if (st == null || !st.initiator || !identical(st.session, s) || st.commit != null || st.viaCode != null) return;
     st.commit = m.bytes('commit', length: 32);
     await s.send({'type': Msg.pairingNonce, 'nonce': b64(st.nonce)});
   }
@@ -861,11 +1074,19 @@ class FerryNode {
       _endPairing(
         id,
         PairingStage.declined,
-        reason == 'rate_limited' ? 'Too many tries. Wait a few minutes.' : '${s.peer.name} declined.',
+        switch (reason) {
+          'rate_limited' => 'Too many tries. Wait a few minutes.',
+          'no_code' => '${s.peer.name} isn’t showing a pairing code now. Make a new one there and try again.',
+          'bad_code' => 'Wrong code. Check it, or make a new one on ${s.peer.name}.',
+          _ => '${s.peer.name} declined.',
+        },
+        reason: switch (reason) { 'no_code' => 'no_code', 'bad_code' => 'wrong_code', _ => 'failed' },
       );
       return;
     }
-    if (st.code == null) return; // confirmations only count after the code exchange
+    // Confirmations only count after the numbers were shown, or, with a
+    // code, once this device has proved it knows the code.
+    if (st.code == null && !(st.viaCode != null && st.myConfirmed)) return;
     st.peerConfirmed = true;
     await _maybeFinishPairing(id);
   }
@@ -876,19 +1097,25 @@ class FerryNode {
     _pairing.remove(id);
     st.timer?.cancel();
     final s = st.session;
-    s.weTrust = true;
-    s.theyTrust = true;
-    await db.updateDevice(id, DevicesCompanion(
-      isTrusted: const Value(true),
-      pairedAt: Value(_now()),
-      publicKey: Value(base64.encode(s.peer.publicKey)),
-      fingerprint: Value(s.peer.fingerprint),
-    ));
-    _trustedIds = {..._trustedIds, id};
-    _emit(PairingProgressEvent(deviceId: id, deviceName: s.peer.name, stage: PairingStage.accepted));
-    _emit(PairingPromptClosedEvent(id));
-    _publishPeers();
-    await _onTrustedSession(s);
+    try {
+      s.weTrust = true;
+      s.theyTrust = true;
+      await db.updateDevice(id, DevicesCompanion(
+        isTrusted: const Value(true),
+        pairedAt: Value(_now()),
+        publicKey: Value(base64.encode(s.peer.publicKey)),
+        fingerprint: Value(s.peer.fingerprint),
+      ));
+      _trustedIds = {..._trustedIds, id};
+      _emit(PairingProgressEvent(deviceId: id, deviceName: s.peer.name, stage: PairingStage.accepted));
+      _emit(PairingPromptClosedEvent(id));
+      _publishPeers();
+      await _onTrustedSession(s);
+    } catch (e) {
+      st.end(e);
+      rethrow;
+    }
+    st.end();
   }
 
   /// Stops trusting a device and tells it so. History stays.
