@@ -3,7 +3,7 @@
 library;
 
 const String appName = 'Ferry';
-const String appVersion = '2.0.0';
+const String appVersion = '2.1.0';
 
 /// Wire protocol version. Bump only for incompatible changes.
 const int protocolVersion = 1;

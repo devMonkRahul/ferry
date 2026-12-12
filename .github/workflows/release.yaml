@@ -150,6 +150,18 @@ jobs:
                   fi
                   echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
+            # flutter-action unpacks the Flutter SDK zip with unzip, which the
+            # windows-latest image no longer ships ("unzip: command not found").
+            - name: Install unzip
+              shell: bash
+              run: |
+                  if command -v unzip >/dev/null 2>&1; then
+                    echo "unzip is already installed: $(command -v unzip)"
+                  else
+                    choco install unzip -y --no-progress
+                    command -v unzip
+                  fi
+
             - name: Setup Flutter
               uses: subosito/flutter-action@v2
               with:
