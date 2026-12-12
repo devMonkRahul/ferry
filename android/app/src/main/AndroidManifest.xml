@@ -5,8 +5,16 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <!-- Receive broadcast/multicast discovery packets while Ferry is open -->
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
-    <!-- Wi-Fi lock held while files move (no runtime prompt). -->
+    <!-- Wi-Fi locks and a CPU wake lock held while files move (no runtime prompt). -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- KeepAliveService: keeps connections, transfers and Web share running
+         while Ferry is off screen. Type connectedDevice (the user's other
+         devices on the local network); on Android 14+ its prerequisite is
+         CHANGE_WIFI_MULTICAST_STATE above. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <!-- Android 13+: shows the service's notification (asked once). -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Android 17+ (target SDK 37): runtime permission for LAN access.
          Apps targeting 36 or lower get it implicitly with INTERNET. -->
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
@@ -43,6 +51,13 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <!-- stopWithTask: swiping Ferry away from Recents ends the Flutter
+             engine, so the service goes too. -->
+        <service
+            android:name=".KeepAliveService"
+            android:exported="false"
+            android:stopWithTask="true"
+            android:foregroundServiceType="connectedDevice" />
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

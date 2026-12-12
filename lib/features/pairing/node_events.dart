@@ -3,13 +3,10 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../../app/providers.dart';
 import '../../app/theme.dart';
 import '../../domain/models.dart';
-import '../../platform/android_network.dart';
-import '../../platform/device_profile.dart';
 import '../common/format.dart';
 import '../common/widgets.dart';
 
@@ -26,34 +23,19 @@ class NodeEventListener extends ConsumerStatefulWidget {
 
 class _NodeEventListenerState extends ConsumerState<NodeEventListener> {
   StreamSubscription<NodeEvent>? _sub;
-  StreamSubscription<Map<String, FileProgress>>? _progressSub;
   final _openPairing = <String>{};
-  bool _awake = false;
 
   @override
   void initState() {
     super.initState();
     final node = ref.read(nodeProvider);
+    // Screen, CPU and Wi-Fi locks during transfers: see BackgroundKeeper.
     _sub = node.events.listen(_onEvent);
-    // Phones stop apps in the background; keep the screen on while bytes
-    // move. On Android, also keep Wi-Fi out of power-save mode, which
-    // otherwise throttles transfers.
-    if (DeviceProfile.isMobile) {
-      _progressSub = node.transfers.progress.listen((p) {
-        final active = p.values.any((x) => x.rate > 0);
-        if (active != _awake) {
-          _awake = active;
-          WakelockPlus.toggle(enable: active).ignore();
-          AndroidNetwork.setHighPerformance(active).ignore();
-        }
-      });
-    }
   }
 
   @override
   void dispose() {
     _sub?.cancel();
-    _progressSub?.cancel();
     super.dispose();
   }
 

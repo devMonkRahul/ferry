@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -39,6 +41,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final c = context.fc;
     final node = ref.watch(nodeProvider);
     final config = ref.watch(appConfigProvider);
+    final keeper = ref.watch(backgroundProvider);
     final peers = (ref.watch(peersProvider).value ?? const []).where((p) => p.trusted).toList();
     final muted = TextStyle(color: c.ink2, fontSize: 14);
 
@@ -155,6 +158,26 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     },
                   ),
                 ]),
+                if (Platform.isAndroid)
+                  card([
+                    const SectionTitle('In the background'),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Stay connected in the background'),
+                      subtitle: Text(
+                        'When you switch apps or turn off the screen, Ferry stays connected to your devices, '
+                        'finishes transfers and keeps Web share on. A notification shows while it does. '
+                        'Off: everything pauses until you return to Ferry.',
+                        style: muted,
+                      ),
+                      value: keeper.enabled,
+                      onChanged: (v) async {
+                        keeper.setEnabled(v);
+                        await node.db.setSetting('background', '$v');
+                        setState(() {});
+                      },
+                    ),
+                  ]),
                 card([
                   const SectionTitle('Paired devices'),
                   if (peers.isEmpty) Text('None yet. Devices you pair appear here.', style: muted),

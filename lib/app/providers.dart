@@ -5,6 +5,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../data/database/database.dart';
 import '../domain/models.dart';
 import '../node/ferry_node.dart';
+import '../platform/background.dart';
+import '../web_share/web_share_server.dart';
 
 /// Things the app shell knows that the engine does not.
 class AppConfig {
@@ -21,6 +23,8 @@ class AppConfig {
 
 final nodeProvider = Provider<FerryNode>((ref) => throw UnimplementedError('overridden in main'));
 final appConfigProvider = Provider<AppConfig>((ref) => throw UnimplementedError('overridden in main'));
+final webShareProvider = Provider<WebShareServer>((ref) => throw UnimplementedError('overridden in main'));
+final backgroundProvider = Provider<BackgroundKeeper>((ref) => throw UnimplementedError('overridden in main'));
 
 Stream<T> _seeded<T>(T first, Stream<T> rest) async* {
   yield first;
@@ -43,6 +47,14 @@ final peerProvider = Provider.family<PeerView?, String>((ref, id) {
 final progressProvider = StreamProvider<Map<String, FileProgress>>((ref) {
   final node = ref.watch(nodeProvider);
   return _seeded(node.transfers.progressSnapshot, node.transfers.progress);
+});
+
+/// A new value whenever Web share changes (on/off, shared files, progress).
+/// Widgets watch it and read the details from [webShareProvider].
+final webShareStateProvider = StreamProvider<int>((ref) {
+  final web = ref.watch(webShareProvider);
+  var version = 0;
+  return _seeded(version, web.changes.map((_) => ++version));
 });
 
 /// One entry in a conversation with a device: a file or a note.

@@ -43,7 +43,8 @@ lib/
 ├── features/                      UI only; talks to FerryNode via providers
 │   ├── home/                      device list (sidebar on wide screens), help, manual connect
 │   ├── conversation/              lane (ferries), feed (slips), composer, drag & drop
-│   ├── pairing/                   pairing and incoming-offer dialogs, toasts, wakelock
+│   ├── pairing/                   pairing and incoming-offer dialogs, toasts
+│   ├── web_share/                 Web share screen: on/off, address and code, shared files
 │   ├── settings/  history/  common/
 ├── node/ferry_node.dart           application layer: listener, sessions, auto-connect,
 │                                  pairing, notes, profile, settings
@@ -54,11 +55,13 @@ lib/
 │   ├── connection/session.dart    TLS + mutual identity handshake, read loop, keepalive
 │   ├── tls/                       SecurityContext setup (TLS 1.3 minimum)
 │   └── discovery/                 DiscoveryService, beacons, mDNS (Bonsoir), network heuristics
+├── web_share/                     Web share: HTTP server and the page it serves to browsers
 ├── security/                      DeviceIdentity (Ed25519 + TLS cert), pairing math
 ├── data/database/                 Drift schema, migrations and queries
 ├── domain/models.dart             SendSource, FileProgress, NodeEvent
 └── platform/                      secure key store, device profile, storage folders,
-                                   free space, open/reveal, Android network glue
+                                   free space, open/reveal, Android network glue,
+                                   BackgroundKeeper (locks and the Android background service)
 ```
 
 Everything under `node/`, `transfer_engine/`, `networking/` (except `mdns_discovery.dart`), `security/` and `data/` is plain Dart with no Flutter imports. The same code runs in the app and in the tests, which start real nodes over loopback.
@@ -118,8 +121,36 @@ discovery ──▶ │ NearbyRegistry ─▶ auto-connect    │
   - per lane: two lane chunks (1 MiB) and a 1 MiB read-ahead
   - hashing reads files in 1 MiB blocks
 - The test suite streams a 512 MiB file over 4 lanes with both ends in one process, and peak RSS grows by well under 160 MiB.
-- On Android, a low-latency Wi-Fi lock is held while bytes move (with the screen kept on), so Wi-Fi power saving does not throttle the transfer.
+- While bytes move, phones keep the screen on while Ferry is in front. On Android, Ferry also holds a high-performance and a low-latency Wi-Fi lock and a partial CPU wake lock, so Wi-Fi power saving does not throttle the transfer and it keeps going with the screen off.
 - Live progress (bytes and a 4-second rate window) lives in memory and is pushed to the UI 5 times a second. The database is updated only at checkpoints and status changes.
+
+### Staying alive in the background (Android)
+
+Without help, Android caches an app soon after it leaves the screen and then freezes it (Android 11+) or cuts its network (Doze, app standby). Ferry stops answering pings, the other device drops the session after 20 s, and transfers stop. `BackgroundKeeper` (`platform/background.dart`) and `KeepAliveService.kt` prevent that:
+
+- A foreground service (type `connectedDevice`) runs while a paired device is connected, files are moving, or Web share is on. Its notification says what Ferry is doing ("Connected to Pixel 8", "Moving 3 files · 45%", "Web share at http://…"). The Flutter engine already lives in the app's process, so no work moves into the service; it only keeps the process from being frozen.
+- When the last reason goes away, the service lingers for 2 minutes, so a connection that drops briefly (Wi-Fi roaming) can come back.
+- Android 12+ refuses to start a foreground service from the background. The service is started while Ferry is on screen, and if Android refused it, Ferry tries again when it returns to the screen.
+- Back on Ferry's first screen moves Ferry to the background instead of finishing the activity, which would destroy the Flutter engine and everything with it. This covers both legacy back (`popSystemNavigator`) and predictive back (Android 16+ for apps targeting 36), where Ferry registers its own callback whenever Flutter has nothing to pop.
+- Swiping Ferry away in Recents ends it, along with the service (`stopWithTask`).
+- Settings › **Stay connected in the background** turns all of this off.
+
+Verified on the Android 17 emulator: a 700 MB transfer from a paired device finished, without a single session drop, while Ferry sat behind two other apps. With the setting off, the same steps froze Ferry within a minute.
+
+## Web share
+
+Web share (`web_share/`) lets any browser on the network send files to a device and download the files shared on it, without installing Ferry. It is a `dart:io` `HttpServer` on port 8080 (or the next free port up to 8089, then any port), serving one page of plain HTML, CSS and JavaScript.
+
+Browsers can't speak Ferry's protocol (TLS with pinned keys), so this is plain HTTP, as in Ferry 1. To make up for it:
+
+- It is off at every start, and only the user turns it on.
+- A browser must enter the 6-digit code the device shows. The code changes every time Web share starts. Wrong codes are limited to 5 per address and 30 overall per 5 minutes.
+- The session cookie is `HttpOnly` and `SameSite=Strict`, and lasts until Web share stops. Every POST needs an `X-Ferry` header and, when the browser sends one, a same-origin `Origin`.
+- A strict Content-Security-Policy allows only the page's own script and styles. File names are only ever shown with `textContent`.
+- Uploads (`POST /api/upload?name=…&dir=…`, raw body) are streamed to `.ferry-web-partial/` in the receive folder, then moved into place. They get the same name sanitizing, folder confinement, collision-safe naming and free-space check as Ferry transfers. An upload that is cut short is deleted.
+- Only files the user shared can be downloaded (`/dl/<id>`). Downloads are always attachments, never rendered, and support one byte range so browsers can resume them.
+
+Uploads and downloads appear in the Web share screen's activity list (in memory only; they are not in History).
 
 ## Data
 
@@ -154,10 +185,10 @@ All were checked on pub.dev for 5-platform support on 2026-11-26.
 
 ## Known limitations
 
-- **Background operation.** Mobile OSes suspend apps in the background. Transfers continue while Ferry is in front; the screen stays on during a transfer on phones. After returning, transfers resume automatically. There is no foreground service on Android and no background session on iOS yet.
+- **Background operation.** On Android, Ferry keeps its connections, transfers and Web share in the background (see above). Some manufacturers (for example Xiaomi, Huawei, OnePlus) close apps anyway unless the user allows Ferry to run in the background in the phone's battery settings. With the screen off and nothing moving, a connected session may still drop when the phone's CPU sleeps; it comes back by itself. iOS has no equivalent: Ferry pauses when it leaves the screen and resumes when it returns.
 - **Android picked files** are `content://` URIs with no seekable path, so Ferry streams a copy into its cache before sending (bounded memory, but extra time and space for very large files). Copies are deleted when they are no longer needed.
 - **Hotspot client isolation.** Some phones and guest networks block device-to-device traffic entirely. Nothing in software can fix that; USB tethering or another network is the workaround.
 - **Windows firewall.** The first run asks to allow Ferry. If inbound is blocked, the other device cannot dial in, but this device can still dial out. Pairing works when started from the Windows side. Data lanes listen on extra ports chosen at random. The usual per-app firewall rule covers them; a rule that only opens one port does not, and then big files go over the session at a lower speed.
 - **Hashing speed.** SHA-256 is pure Dart, about 100 MB/s per core on a laptop and less on phones. It runs alongside the transfer, but on a link faster than that, the receiver finishes hashing a moment after the last byte arrives.
-- **No browser fallback.** Ferry 1 let a phone without the app use a browser. A browser cannot discover devices or receive connections, so phone-to-phone requires the app. A compatibility mode that serves v1's web page from desktop builds would be a later addition.
+- **Web share is plain HTTP.** Browsers can't use Ferry's pinned-key TLS, so anyone on the network can see what moves over Web share, and anyone with the code can use it while it's on. Paired devices always use TLS. A browser can't discover devices, so its user types the address the device shows (there is no QR code yet).
 - **QR pairing** is not implemented. Automatic discovery plus numeric comparison replaced it. Manual "Connect by address" is the fallback.

@@ -17,7 +17,13 @@ Every OS permission, entitlement, firewall rule and native dependency Ferry need
   - On Android 10, Ferry falls back to its own external folder.
 - [x] Network change callback restarts discovery right away.
 - [x] `usesCleartextTraffic="false"` (Ferry uses only TLS).
-- [ ] Foreground service (type `dataSync`) for transfers with the screen off. Not implemented yet. When it is added, it must follow the current foreground-service-type rules.
+- [x] Foreground service `KeepAliveService` (type `connectedDevice`), so connections, transfers and Web share keep going in the background:
+  - `FOREGROUND_SERVICE` and `FOREGROUND_SERVICE_CONNECTED_DEVICE`. On Android 14+, type `connectedDevice` also needs one of a few permissions; `CHANGE_WIFI_MULTICAST_STATE` (above) covers it.
+  - Started only while Ferry is on screen, since Android 12+ refuses background starts.
+  - `stopWithTask`: swiping Ferry away in Recents stops it.
+  - Source: <https://developer.android.com/develop/background-work/services/fg-service-types#connected-device>
+- [x] `POST_NOTIFICATIONS` (Android 13+), asked once when the service first starts. Without it the service still runs, but its notification is hidden.
+- [x] `WAKE_LOCK`: Wi-Fi locks and a partial CPU wake lock while files move.
 - [ ] Release signing config (still uses the debug key).
 
 ## iOS
@@ -77,6 +83,7 @@ Every OS permission, entitlement, firewall rule and native dependency Ferry need
 
   ```sh
   sudo ufw allow 48765/tcp && sudo ufw allow 48765/udp
+  sudo ufw allow 8080/tcp    # only for Web share
   ```
 
   Ferry picks another TCP port if 48765 is taken, and advertises it.
@@ -89,14 +96,15 @@ Every OS permission, entitlement, firewall rule and native dependency Ferry need
 | 48765 (or any free port) | TCP | TLS listener, advertised in beacons and mDNS |
 | 48765 | UDP | discovery beacons and replies |
 | 5353 | UDP | mDNS, handled by the OS service |
+| 8080 (else 8081–8089, else any free port) | TCP | Web share (plain HTTP), only while turned on |
 
 ## Verification status (2026-11-26)
 
 | Platform | Built | Tested on hardware |
 |---|---|---|
-| Dart engine and UI (Linux host VM) | yes | 57 automated tests pass |
+| Dart engine and UI (Linux host VM) | yes | 100 automated tests pass (2026-12-12) |
 | Linux desktop | no: cmake, ninja and GTK headers missing on the dev machine | no |
-| Android | no: no Android SDK on the dev machine | no |
+| Android | yes: debug APK (2026-12-12) | Android 17 emulator only (2026-12-12): Web share upload and download, background service, Back, Doze, and a 700 MB transfer from a paired device in the background |
 | Windows, macOS, iOS | no: needs those operating systems | no |
 
 Do not claim support for a platform until it has been built and run there, and the device-pair tests in the spec (section 13) pass.

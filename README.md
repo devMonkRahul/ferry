@@ -11,6 +11,12 @@ Files and notes between any of your devices (phone ↔ PC, phone ↔ phone, PC �
 
 Send with **Send files** (photos, files, or a folder on desktop), by dragging onto the window, or by writing a note.
 
+On Android, Ferry keeps connections and transfers going when you switch apps or turn off the screen, and shows a notification while it does. You can turn this off in Settings › **Stay connected in the background**.
+
+### Web share: devices without Ferry
+
+Turn on **Web share** on the home screen of any device running Ferry. On the other device, open the address it shows (for example `http://192.168.1.5:8080`) in a web browser and type the 6-digit code. The browser can then send files to this device and download files you add under **Shared with browsers**. Web share uses plain HTTP and is off after every restart, so turn it on only when you need it.
+
 ## Developing
 
 You need Flutter 3.50 or newer.

@@ -20,6 +20,10 @@ const int beaconPort = 48765;
 /// DNS-SD service type advertised over mDNS / Bonjour.
 const String mdnsServiceType = '_ferry._tcp';
 
+/// Web share's HTTP server tries these ports in turn (short, easy to type
+/// into a browser), then any free port.
+const List<int> preferredWebPorts = [8080, 8081, 8082, 8083, 8084, 8085, 8086, 8087, 8088, 8089];
+
 // --- Framing limits ---------------------------------------------------------
 /// Chunk size for file data carried on the session itself.
 const int defaultChunkSize = 1024 * 1024;

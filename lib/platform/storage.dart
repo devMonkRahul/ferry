@@ -141,6 +141,18 @@ Future<List<SendSource>> sourcesFromPaths(List<String> paths) async {
   return out;
 }
 
+/// Deletes one streamed copy made by [sourcesFromPicked] once nothing needs
+/// it (say, a file no longer shared with browsers). Leaves other paths alone.
+Future<void> deleteOutgoingCopy(String path) async {
+  try {
+    final root = (await outgoingCopiesDir()).path;
+    if (!p.isWithin(root, path)) return;
+    await Directory(p.dirname(path)).delete(recursive: true);
+  } catch (e) {
+    _log.fine('Could not delete the copy of $path: $e');
+  }
+}
+
 /// Deletes streamed copies no unfinished transfer refers to.
 Future<void> cleanupOutgoingCopies(FerryDatabase db) async {
   try {

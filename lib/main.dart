@@ -15,9 +15,11 @@ import 'networking/discovery/discovery_service.dart';
 import 'networking/discovery/mdns_discovery.dart';
 import 'node/ferry_node.dart';
 import 'platform/android_network.dart';
+import 'platform/background.dart';
 import 'platform/device_profile.dart';
 import 'platform/secure_key_store.dart';
 import 'platform/storage.dart';
+import 'web_share/web_share_server.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -63,6 +65,14 @@ Future<void> main() async {
   await node.start();
   unawaited(cleanupOutgoingCopies(db));
 
+  // Off at every start: browsers get in with a code that changes each time.
+  final web = WebShareServer(
+    receiveDir: () => receiveDir,
+    deviceName: () => node.settings.deviceName,
+    freeSpace: freeSpace,
+  );
+  final keeper = BackgroundKeeper(node: node, web: web, enabled: await db.setting('background') != 'false')..start();
+
   late final AppConfig config;
   config = AppConfig(
     receiveDir: receiveDir,
@@ -78,16 +88,20 @@ Future<void> main() async {
     overrides: [
       nodeProvider.overrideWithValue(node),
       appConfigProvider.overrideWithValue(config),
+      webShareProvider.overrideWithValue(web),
+      backgroundProvider.overrideWithValue(keeper),
     ],
-    child: _Lifecycle(node: node, child: const FerryApp()),
+    child: _Lifecycle(node: node, keeper: keeper, child: const FerryApp()),
   ));
 }
 
 /// Re-checks the network when the app returns to the foreground (phones pause
-/// apps in the background and networks often change meanwhile).
+/// apps in the background and networks often change meanwhile), and lets the
+/// background service start again if Android refused it in the background.
 class _Lifecycle extends StatefulWidget {
-  const _Lifecycle({required this.node, required this.child});
+  const _Lifecycle({required this.node, required this.keeper, required this.child});
   final FerryNode node;
+  final BackgroundKeeper keeper;
   final Widget child;
   @override
   State<_Lifecycle> createState() => _LifecycleState();
@@ -108,7 +122,10 @@ class _LifecycleState extends State<_Lifecycle> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) widget.node.networkChanged();
+    if (state == AppLifecycleState.resumed) {
+      widget.node.networkChanged();
+      widget.keeper.resumed();
+    }
   }
 
   @override

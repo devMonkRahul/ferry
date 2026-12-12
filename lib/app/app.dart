@@ -6,6 +6,7 @@ import '../features/history/history_screen.dart';
 import '../features/home/home_screen.dart';
 import '../features/pairing/node_events.dart';
 import '../features/settings/settings_screen.dart';
+import '../features/web_share/web_share_screen.dart';
 import 'theme.dart';
 
 final rootNavigatorKey = GlobalKey<NavigatorState>();
@@ -17,6 +18,7 @@ GoRouter buildRouter() => GoRouter(
         GoRoute(path: '/device/:id', builder: (_, s) => HomeScreen(selectedId: s.pathParameters['id'])),
         GoRoute(path: '/settings', builder: (_, _) => const SettingsScreen()),
         GoRoute(path: '/history', builder: (_, _) => const HistoryScreen()),
+        GoRoute(path: '/web', builder: (_, _) => const WebShareScreen()),
       ],
     );
 

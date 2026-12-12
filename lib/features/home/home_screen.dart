@@ -13,6 +13,7 @@ import '../../platform/device_profile.dart';
 import '../common/format.dart';
 import '../common/widgets.dart';
 import '../conversation/conversation.dart';
+import '../web_share/web_share_screen.dart';
 import 'connect.dart';
 
 /// Wide screens: v1's sidebar (devices, help) next to the conversation.
@@ -124,6 +125,8 @@ class DeviceList extends ConsumerWidget {
           const SizedBox(height: 26),
         ],
         _ThisDevice(node: node),
+        const SizedBox(height: 10),
+        const _WebShareTile(),
         const SizedBox(height: 26),
         if (paired.isNotEmpty) ...[
           const SectionTitle('Your devices'),
@@ -193,6 +196,52 @@ class _ThisDevice extends StatelessWidget {
           ]),
         ),
       ]),
+    );
+  }
+}
+
+/// Web share on/off right on the home screen; tap for addresses, shared
+/// files and activity.
+class _WebShareTile extends ConsumerWidget {
+  const _WebShareTile();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    ref.watch(webShareStateProvider);
+    final web = ref.watch(webShareProvider);
+    final c = context.fc;
+    final on = web.running;
+    final small = TextStyle(fontSize: 12.5, color: c.ink2);
+    return Material(
+      color: c.deck2,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: c.line)),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: () => context.push('/web'),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
+          child: Row(children: [
+            Icon(Icons.language, color: on ? c.kelp : c.ink2),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                const Text('Web share', style: TextStyle(fontWeight: FontWeight.w600)),
+                if (!on)
+                  Text('Send and receive with any browser', style: small)
+                else ...[
+                  WebShareAddresses(
+                    port: web.port,
+                    builder: (_, urls) => Text(urls.isEmpty ? 'Not on a network yet' : urls.first,
+                        maxLines: 1, overflow: TextOverflow.ellipsis, style: small.copyWith(color: c.ink)),
+                  ),
+                  Text('Code ${web.accessCode.substring(0, 3)} ${web.accessCode.substring(3)}', style: small),
+                ],
+              ]),
+            ),
+            Switch(value: on, onChanged: (v) => setWebShare(context, web, v)),
+          ]),
+        ),
+      ),
     );
   }
 }

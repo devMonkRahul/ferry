@@ -10,7 +10,9 @@ import 'package:ferry/domain/models.dart';
 import 'package:ferry/features/common/format.dart';
 import 'package:ferry/features/pairing/node_events.dart';
 import 'package:ferry/node/ferry_node.dart';
+import 'package:ferry/platform/background.dart';
 import 'package:ferry/security/device_identity.dart';
+import 'package:ferry/web_share/web_share_server.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -18,6 +20,7 @@ import 'package:material_ui/material_ui.dart';
 void main() {
   driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
   late FerryNode node;
+  late WebShareServer web;
   late Directory dir;
 
   setUp(() async {
@@ -36,6 +39,12 @@ void main() {
           preferredPort: 0,
         );
         await node.start();
+        web = WebShareServer(
+          receiveDir: () => dir.path,
+          deviceName: () => node.settings.deviceName,
+          bindAddress: InternetAddress.loopbackIPv4,
+          ports: const [],
+        );
       });
 
   Future<void> stopNode(WidgetTester tester) async {
@@ -44,6 +53,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(seconds: 2));
     await tester.runAsync(() async {
+      await web.dispose();
       await node.stop();
       // Drift waits for stream queries owned by the fake-async test zone; the
       // app never awaits this at exit, so bound it here.
@@ -58,6 +68,8 @@ void main() {
           appConfigProvider.overrideWithValue(
             AppConfig(receiveDir: dir.path, keysInFile: false, saveReceiveDir: (_) async {}),
           ),
+          webShareProvider.overrideWithValue(web),
+          backgroundProvider.overrideWithValue(BackgroundKeeper(node: node, web: web, enabled: true)),
         ],
         child: const FerryApp(),
       );
@@ -145,6 +157,40 @@ void main() {
     expect(find.text('Copy'), findsOneWidget);
     expect(find.text('Send files'), findsOneWidget);
     expect(find.text('Write a note'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await stopNode(tester);
+  });
+
+  testWidgets('Web share: a switch on the home screen, and a screen with the address and code', (tester) async {
+    tester.view.physicalSize = const Size(400, 860);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await startNode(tester);
+    await tester.pumpWidget(app());
+    await settle(tester);
+    expect(find.text('Web share'), findsOneWidget);
+    expect(find.text('Send and receive with any browser'), findsOneWidget);
+    expect(tester.widget<Switch>(find.byType(Switch)).value, isFalse);
+
+    await tester.runAsync(web.start);
+    await settle(tester);
+    final code = web.accessCode;
+    expect(code, matches(RegExp(r'^\d{6}$')));
+    expect(tester.widget<Switch>(find.byType(Switch)).value, isTrue);
+    expect(find.text('Code ${code.substring(0, 3)} ${code.substring(3)}'), findsOneWidget);
+
+    await tester.tap(find.text('Web share'));
+    await settle(tester);
+    expect(find.text('${code.substring(0, 3)} ${code.substring(3)}'), findsOneWidget);
+    expect(find.text('Shared with browsers'), findsOneWidget);
+    expect(find.text('Add files'), findsOneWidget);
+    expect(find.text('Activity'), findsOneWidget);
+
+    await tester.runAsync(web.stop);
+    await settle(tester);
+    expect(find.text('Shared with browsers'), findsOneWidget);
+    expect(tester.widget<Switch>(find.byType(Switch)).value, isFalse);
+    expect(find.text('and enter this code:'), findsNothing);
     await tester.pumpWidget(const SizedBox());
     await stopNode(tester);
   });
